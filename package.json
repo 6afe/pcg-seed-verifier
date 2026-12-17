@@ -1,0 +1,44 @@
+{
+  "name": "pcg-seed-verifier",
+  "version": "1.0.0",
+  "description": "Procedural generation seed verifier: run thousands of deterministic seeds, prove completability with BFS, catch softlocks and resource starvation, get the smallest failing seed as a repro.",
+  "type": "module",
+  "main": "./src/index.cjs",
+  "module": "./src/index.mjs",
+  "exports": {
+    ".": {
+      "import": "./src/index.mjs",
+      "require": "./src/index.cjs"
+    }
+  },
+  "bin": {
+    "pcg-verify": "./bin/cli.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "demo": "node bin/cli.mjs --help"
+  },
+  "keywords": [
+    "procedural-generation",
+    "pcg",
+    "seed",
+    "gamedev",
+    "level-generation",
+    "roguelike",
+    "verification",
+    "bfs",
+    "softlock"
+  ],
+  "license": "MIT",
+  "author": "Mohammed Alshehri (6afe)",
+  "engines": {
+    "node": ">=18"
+  }
+}
