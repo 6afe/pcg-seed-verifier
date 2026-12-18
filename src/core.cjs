@@ -93,6 +93,60 @@ function parseGrid(level) {
   }));
   return { rows, ...at, W: rows[0] ? rows[0].length : 0, H: rows.length };
 }
+const routeOf = (state) => { const out = []; for (let s = state; s; s = s.prev) out.push([s.x, s.y]); return out.reverse(); };
+
+/** Walk a route in order: enemies hurt once per tile, heals apply once per tile; dead if health <= 0 at any step. */
+function simulateRoute(route, rows, level) {
+  let health = level.health ?? 100, minHealth = health, dmg = 0, heal = 0, survives = true;
+  const visited = new Set();
+  for (let i = 1; i < route.length; i++) {
+    const [x, y] = route[i], id = x + ',' + y;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const t = rows[y][x];
+    if (t === 'H') { health += level.healAmount ?? 10; heal += level.healAmount ?? 10; }
+    if (t === 'E') { const d = level.enemyDamage ?? 5; health -= d; dmg += d; }
+    minHealth = Math.min(minHealth, health);
+    if (health <= 0) survives = false;
+  }
+  return { survives, minHealth, dmg, heal, steps: route.length - 1 };
+}
+
+/** Dijkstra over (x,y,keyMask) minimising enemy damage (ties: fewer steps). Returns a route or null. */
+function minDamageRoute(level, parsed) {
+  const { rows, start, goal, keys, W, H } = parsed;
+  const dmgOf = level.enemyDamage ?? 5;
+  const keyBit = new Map(keys.map((k, i) => [k.join(','), 1 << i]));
+  const heap = [];
+  const less = (a, b) => a.cost < b.cost || (a.cost === b.cost && a.dist < b.dist);
+  const push = (n) => { heap.push(n); let i = heap.length - 1;
+    while (i > 0) { const p = (i - 1) >> 1; if (!less(heap[i], heap[p])) break; [heap[i], heap[p]] = [heap[p], heap[i]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop();
+    if (heap.length) { heap[0] = last; let i = 0;
+      for (;;) { const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < heap.length && less(heap[l], heap[m])) m = l;
+        if (r < heap.length && less(heap[r], heap[m])) m = r;
+        if (m === i) break; [heap[i], heap[m]] = [heap[m], heap[i]]; i = m; } }
+    return top; };
+  const done = new Set();
+  push({ x: start[0], y: start[1], mask: 0, cost: 0, dist: 0, prev: null });
+  while (heap.length) {
+    const s = pop(), id = s.x + ',' + s.y + ',' + s.mask;
+    if (done.has(id)) continue;
+    done.add(id);
+    if (s.x === goal[0] && s.y === goal[1]) return routeOf(s);
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const nx = s.x + dx, ny = s.y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const t = rows[ny][nx];
+      if (t === '#' || (t === 'D' && s.mask === 0)) continue;
+      const mask = s.mask | (keyBit.get(nx + ',' + ny) || 0);
+      if (done.has(nx + ',' + ny + ',' + mask)) continue;
+      push({ x: nx, y: ny, mask, cost: s.cost + (t === 'E' ? dmgOf : 0), dist: s.dist + 1, prev: s });
+    }
+  }
+  return null;
+}
 /** BFS over (x,y,keyMask). Doors need any key; each key tile sets a bit. */
 function bfsGrid(level) {
   const { rows, start, goal, keys, W, H } = parseGrid(level);
@@ -100,11 +154,11 @@ function bfsGrid(level) {
   if (!goal) return { error: 'no-goal', message: 'level has no goal (G)' };
   const keyBit = new Map(keys.map((k, i) => [k.join(','), 1 << i]));
   const seen = new Set([`${start[0]},${start[1]},0`]);
-  const q = [{ x: start[0], y: start[1], mask: 0, dist: 0, dmg: 0, heal: 0, loot: 0 }];
+  const q = [{ x: start[0], y: start[1], mask: 0, dist: 0, dmg: 0, heal: 0, loot: 0, prev: null }];
   const reachedCells = new Set();
   let goalState = null, keyBeforeDoor = keys.length === 0;
-  while (q.length) {
-    const s = q.shift();
+  for (let qi = 0; qi < q.length; qi++) {
+    const s = q[qi];
     reachedCells.add(`${s.x},${s.y}`);
     const tile = rows[s.y][s.x];
     if (tile === 'K') keyBeforeDoor = true;
@@ -119,7 +173,7 @@ function bfsGrid(level) {
       const id = `${nx},${ny},${mask}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      q.push({ x: nx, y: ny, mask, dist: s.dist + 1,
+      q.push({ x: nx, y: ny, mask, dist: s.dist + 1, prev: s,
         dmg: s.dmg + (t === 'E' ? (level.enemyDamage ?? 5) : 0),
         heal: s.heal + (t === 'H' ? (level.healAmount ?? 10) : 0),
         loot: s.loot + (t === '$' ? 1 : 0) });
@@ -130,8 +184,8 @@ function bfsGrid(level) {
   // once any key exists in the level). One-way traps show up here.
   const canReachGoal = new Set([goal.join(',')]);
   const rq = [goal];
-  while (rq.length) {
-    const [cx, cy] = rq.shift();
+  for (let ri = 0; ri < rq.length; ri++) {
+    const [cx, cy] = rq[ri];
     for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
       const nx = cx + dx, ny = cy + dy, id = `${nx},${ny}`;
       if (nx < 0 || ny < 0 || nx >= W || ny >= H || canReachGoal.has(id)) continue;
@@ -140,8 +194,24 @@ function bfsGrid(level) {
     }
   }
   const trapped = [...reachedCells].filter((c) => !canReachGoal.has(c));
+  const parsed = parseGrid(level);
+  let survival = null;
+  if (goalState) {
+    // The BFS shortest path is not always the survivable one: a detour around
+    // enemies can be longer but alive. Try shortest first, then least-damage.
+    const shortest = simulateRoute(routeOf(goalState), rows, level);
+    survival = shortest;
+    survival.route = 'shortest';
+    if (!shortest.survives) {
+      const alt = minDamageRoute(level, parsed);
+      if (alt) {
+        const sim = simulateRoute(alt, rows, level);
+        if (sim.survives || sim.minHealth > shortest.minHealth) { survival = sim; survival.route = 'least-damage'; }
+      }
+    }
+  }
   return { goalState, reachedCells, trapped, keyBeforeDoor, hasKeys: keys.length > 0,
-           hasDoors: parseGrid(level).doors.length > 0 };
+           hasDoors: parsed.doors.length > 0, survival };
 }
 const bfsReachable = (level) => { const r = bfsGrid(level); return !r.error && !!r.goalState; };
 
@@ -165,8 +235,8 @@ function verifyPlatformer(level) {
   if (!start || !goal) return [{ code: 'no-start-goal', message: 'platformer needs S and G' }];
   const seen = new Set([start.join(',')]); const q = [{ p: start, dist: 0 }];
   let goalDist = null;
-  while (q.length) {
-    const { p, dist } = q.shift();
+  for (let qi = 0; qi < q.length; qi++) {
+    const { p, dist } = q[qi];
     if (p[0] === goal[0] && p[1] === goal[1]) { goalDist = dist; break; }
     for (const n of platformerMoves(level, rows, W, H, p[0], p[1])) {
       const id = n.join(',');
@@ -204,11 +274,11 @@ function verifyLevel(level, options = {}) {
       } else {
         stats.pathLength = r.goalState.dist;
         stats.lootOnPath = r.goalState.loot;
-        const health = level.health ?? 100;
-        const net = health + r.goalState.heal - r.goalState.dmg;
-        stats.healthMargin = net;
-        if (net <= 0) failures.push({ code: 'resource-starvation',
-          message: `shortest path takes ${r.goalState.dmg} damage vs ${health} health + ${r.goalState.heal} healing — player dies before the goal` });
+        const health = level.health ?? 100, sv = r.survival;
+        stats.healthMargin = sv.minHealth;
+        stats.route = sv.route;
+        if (!sv.survives) failures.push({ code: 'resource-starvation',
+          message: `no survivable route: best route (${sv.route}) takes ${sv.dmg} damage vs ${health} health + ${sv.heal} healing, health bottoms at ${sv.minHealth} — player dies before the goal` });
         const minPath = options.minPathLength ?? 3, maxPath = options.maxPathLength ?? Infinity;
         if (r.goalState.dist < minPath) failures.push({ code: 'too-trivial', message: `goal only ${r.goalState.dist} steps away (< ${minPath})` });
         if (r.goalState.dist > maxPath) failures.push({ code: 'too-long', message: `shortest path ${r.goalState.dist} steps (> ${maxPath})` });
@@ -245,7 +315,10 @@ function verifyLevel(level, options = {}) {
  * fn(seed, rng) => level. Deterministic: same options => same report.
  */
 function verifyGenerator(fn, options = {}) {
+  if (typeof fn !== 'function') throw new TypeError('verifyGenerator: first argument must be a generator function (seed, rng) => level');
   const seeds = options.seeds ?? 1000, startSeed = options.startSeed ?? 0;
+  if (!Number.isInteger(seeds) || seeds < 0) throw new RangeError(`verifyGenerator: "seeds" must be a non-negative integer, got ${seeds}`);
+  if (!Number.isInteger(startSeed)) throw new RangeError(`verifyGenerator: "startSeed" must be an integer, got ${startSeed}`);
   const t0 = Date.now();
   let passed = 0; const byCode = {}; const failures = [];
   let pathSum = 0, pathCount = 0, minPath = Infinity, maxPath = 0;
@@ -276,11 +349,29 @@ function verifyGenerator(fn, options = {}) {
   };
 }
 
+/** Render a level as text (grid/platformer rows), or pretty JSON for other models. */
+function renderLevel(level) {
+  if (level && Array.isArray(level.grid)) return level.grid.map((r) => (Array.isArray(r) ? r.join('') : String(r))).join('\n');
+  try { return JSON.stringify(level, null, 2); } catch { return String(level); }
+}
+
+/**
+ * explainSeed(fn, seed, options) — regenerate ONE seed and show why it failed.
+ * Use it on report.smallestFailingSeed. Returns { seed, ok, failures, stats, level, ascii }.
+ */
+function explainSeed(fn, seed, options = {}) {
+  if (typeof fn !== 'function') throw new TypeError('explainSeed: first argument must be a generator function');
+  let level, result;
+  try { level = fn(seed, rngForSeed(seed)); result = verifyLevel(level, options); }
+  catch (e) { result = { ok: false, failures: [{ code: 'generator-threw', message: String(e && e.message || e) }], stats: {} }; }
+  return { seed, ok: result.ok, failures: result.failures, stats: result.stats, level, ascii: level === undefined ? '' : renderLevel(level) };
+}
+
 /** Load a user generator module (ESM or CJS). Exports: default fn, .generate, or .generator. */
 async function loadGenerator(path) {
   const { pathToFileURL } = require('node:url');
   const { resolve } = require('node:path');
-  const mod = await import(pathToFileURL(resolve(path)).href);
+  const mod = await import(/^file:/.test(path) ? path : pathToFileURL(resolve(path)).href);
   const fn = mod.default || mod.generate || mod.generator;
   if (typeof fn !== 'function')
     throw new Error(`${path} must export a generator function (default export, or named "generate")`);
@@ -288,4 +379,4 @@ async function loadGenerator(path) {
 }
 
 module.exports = { mulberry32, hashSeed, rngForSeed, generators, gridDungeon,
-  platformerLevel, lootEconomy, verifyLevel, verifyGenerator, loadGenerator, bfsReachable };
+  platformerLevel, lootEconomy, verifyLevel, verifyGenerator, loadGenerator, bfsReachable, explainSeed, renderLevel };

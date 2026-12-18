@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import core, { verifyGenerator, verifyLevel, generators, rngForSeed, hashSeed, loadGenerator } from '../src/index.mjs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 test('CJS entry exposes same API', () => {
   const cjs = createRequire(import.meta.url)('../src/index.cjs');
@@ -96,11 +97,99 @@ test('difficulty bounds: too-trivial path', () => {
   assert.ok(r.failures.some((f) => f.code === 'too-trivial'));
 });
 test('loadGenerator loads user ESM module', async () => {
-  const fn = await loadGenerator(new URL('../examples/custom-generator.mjs', import.meta.url).pathname);
+  const fn = await loadGenerator(fileURLToPath(new URL('../examples/custom-generator.mjs', import.meta.url)));
   const r = verifyGenerator(fn, { seeds: 100 });
   assert.equal(r.passRate, 1);
 });
 test('report stats include path length range', () => {
   const r = verifyGenerator(generators.dungeon, { seeds: 50 });
   assert.ok(r.stats.avgPathLength > 0 && r.stats.maxPathLength >= r.stats.minPathLength);
+});
+
+// --- survivability: detours and ordering ---
+test('detour around enemies is survivable even when the shortest path is not', () => {
+  // Shortest path (top row) crosses 3 enemies = 24 dmg vs 20 health; the longer bottom corridor is clean.
+  const level = { type: 'grid', health: 20, enemyDamage: 8, grid: [
+    '#########',
+    '#SEEE..G#'.replace('..', 'E.'),
+    '#.#####.#',
+    '#.......#',
+    '#########',
+  ] };
+  const r = verifyLevel(level);
+  assert.equal(r.ok, true, JSON.stringify(r.failures));
+  assert.equal(r.stats.route, 'least-damage');
+});
+test('health is checked in order: heal placed after the lethal enemy does not save you', () => {
+  const dead = verifyLevel({ type: 'grid', health: 5, enemyDamage: 8, healAmount: 50,
+    grid: ['#######', '#SE H G#'.replace(' ', ''), '#######'] });
+  assert.ok(dead.failures.some((f) => f.code === 'resource-starvation'));
+  const alive = verifyLevel({ type: 'grid', health: 5, enemyDamage: 8, healAmount: 50,
+    grid: ['#######', '#SHE.G#', '#######'] });
+  assert.equal(alive.ok, true);
+});
+test('heal tile counts once even if route is long', () => {
+  const r = verifyLevel({ type: 'grid', health: 10, enemyDamage: 6, healAmount: 5,
+    grid: ['#########', '#SHEEE.G#', '#########'] });
+  assert.ok(r.failures.some((f) => f.code === 'resource-starvation'));
+});
+
+// --- explainSeed, argument validation, CLI ---
+import { spawnSync } from 'node:child_process';
+import { explainSeed } from '../src/index.mjs';
+const CLI = fileURLToPath(new URL('../bin/cli.mjs', import.meta.url));
+const BROKEN = fileURLToPath(new URL('../examples/broken-generator.mjs', import.meta.url));
+const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+
+test('explainSeed returns the failing level, ascii and reasons', () => {
+  const broken = () => ({ type: 'grid', grid: ['#########', '#S..D.KG#', '#########'] });
+  const ex = explainSeed(broken, 7);
+  assert.equal(ex.ok, false);
+  assert.equal(ex.seed, 7);
+  assert.match(ex.ascii, /^#########\n#S\.\.D\.KG#/);
+  assert.ok(ex.failures.some((f) => f.code === 'key-behind-door'));
+  assert.equal(explainSeed(generators.dungeon, 3).ok, true);
+});
+test('explainSeed reports a throwing generator instead of throwing', () => {
+  const ex = explainSeed(() => { throw new Error('nope'); }, 1);
+  assert.equal(ex.ok, false);
+  assert.equal(ex.failures[0].code, 'generator-threw');
+});
+test('verifyGenerator validates its arguments', () => {
+  assert.throws(() => verifyGenerator(generators.dungeon, { seeds: NaN }), RangeError);
+  assert.throws(() => verifyGenerator(generators.dungeon, { seeds: -1 }), RangeError);
+  assert.throws(() => verifyGenerator(generators.dungeon, { startSeed: 1.5 }), RangeError);
+  assert.throws(() => verifyGenerator('nope'), TypeError);
+  assert.equal(verifyGenerator(generators.dungeon, { seeds: 0 }).seeds, 0);
+});
+test('CLI --seed prints the level and exits 1 on a bad seed', () => {
+  const r = cli('verify', '--generator', BROKEN, '--seed', '3');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /#S\.\.D\.KG#/);
+  assert.match(r.stdout, /key-behind-door/);
+});
+test('CLI --seed --json is machine readable; passing seed exits 0', () => {
+  const r = cli('verify', '--demo', 'dungeon', '--seed', '5', '--json');
+  assert.equal(r.status, 0);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.ok, true);
+  assert.equal(j.seed, 5);
+});
+test('CLI rejects bad numeric flags with exit 2', () => {
+  for (const args of [['--seeds', 'abc'], ['--seeds', '0'], ['--start-seed', '-3'], ['--max-path']]) {
+    const r = cli('verify', ...args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /needs an integer/);
+  }
+});
+test('CLI --min-path / --max-path feed the difficulty bounds', () => {
+  const r = cli('verify', '--demo', 'dungeon', '--seeds', '50', '--min-path', '1000');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /too-trivial/);
+  assert.equal(cli('verify', '--demo', 'dungeon', '--seeds', '50', '--max-path', '1000').status, 0);
+});
+test('CLI full run on the broken example reports smallest failing seed', () => {
+  const r = cli('verify', '--generator', BROKEN, '--seeds', '10');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /smallest failing seed: 0/);
 });

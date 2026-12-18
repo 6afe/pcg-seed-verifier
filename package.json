@@ -1,14 +1,20 @@
 {
   "name": "pcg-seed-verifier",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Procedural generation seed verifier: run thousands of deterministic seeds, prove completability with BFS, catch softlocks and resource starvation, get the smallest failing seed as a repro.",
   "type": "module",
   "main": "./src/index.cjs",
   "module": "./src/index.mjs",
   "exports": {
     ".": {
-      "import": "./src/index.mjs",
-      "require": "./src/index.cjs"
+      "import": {
+        "types": "./src/index.d.mts",
+        "default": "./src/index.mjs"
+      },
+      "require": {
+        "types": "./src/index.d.cts",
+        "default": "./src/index.cjs"
+      }
     }
   },
   "bin": {
@@ -18,12 +24,14 @@
     "src",
     "bin",
     "examples",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "test": "node --test",
-    "demo": "node bin/cli.mjs --help"
+    "demo": "node bin/cli.mjs --help",
+    "check:types": "npx -y -p typescript tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck types-check/consumer.ts types-check/consumer.cts"
   },
   "keywords": [
     "procedural-generation",
@@ -40,5 +48,10 @@
   "author": "Mohammed Alshehri (6afe)",
   "engines": {
     "node": ">=18"
+  },
+  "types": "./src/index.d.mts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/6afe/pcg-seed-verifier.git"
   }
 }
